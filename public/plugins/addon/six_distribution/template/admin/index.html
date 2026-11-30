@@ -31,7 +31,7 @@
 
     <form class="sales-form" @submit.prevent="sendWithdrawal">
       <label>提现金额<input v-model.trim="withdrawal.amount" inputmode="decimal" maxlength="15" required></label>
-      <label>线下收款档案编号<input v-model.trim="withdrawal.account" pattern="[A-Za-z0-9_-]{1,64}" maxlength="64" autocomplete="off" required></label>
+      <label>线下收款档案编号<input v-model.trim="withdrawal.account" pattern="[A-Za-z0-9_\-]{1,64}" maxlength="64" autocomplete="off" required></label>
       <button type="submit" :disabled="busy || data.personal.statement.holds > 0 || data.personal.statement.available <= 0">申请提现</button>
     </form>
     <div class="sales-table">
