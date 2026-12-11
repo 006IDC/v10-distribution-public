@@ -39,7 +39,9 @@
       owner: {form: 'owner', client_id: '', staff_id: ''},
       rate: {form: 'rate', product_id: '', percentage: ''},
       withdrawal: {amount: '', account: '', request_key: ''},
-      decision: {id: '', state: 'approved', reference: ''}
+      decision: {id: '', state: 'approved', reference: ''},
+      refundReview: {form: 'refund', order_id: '', commission: '', reference: ''},
+      recovery: {form: 'recovery', order_id: '', staff_id: '', rates: '', reference: ''}
     },
     computed: {
       invite() {
@@ -56,7 +58,7 @@
         return (cents < 0n ? '-' : '') + absolute / 100n + '.' + String(absolute % 100n).padStart(2, '0');
       },
       async read() {
-        this.data = result(await Axios.get(endpoint, {params: {...params('overview'), employee: this.employee}}));
+        this.data = result(await Axios.get(endpoint, {baseURL: '', params: {...params('overview'), employee: this.employee}}));
       },
       checkEmployee(id) {
         this.employee = id;
@@ -82,7 +84,7 @@
         this.error = '';
         this.message = '';
         try {
-          result(await Axios.post(endpoint, form, {params: params(action)}));
+          result(await Axios.post(endpoint, form, {baseURL: '', params: params(action)}));
           this.message = message;
           if (afterSave) afterSave();
           await this.read();

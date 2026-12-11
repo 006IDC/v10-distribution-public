@@ -106,6 +106,18 @@ class CenterController extends PluginAdminBaseController
         return $this->respond('review', function (int $actor): array {
             $this->requirePost();
             $data = $this->request->post();
+            if (($data['form'] ?? '') === 'recovery') {
+                Ledger::restore($actor, $this->id($data, 'order_id'), $this->id($data, 'staff_id'),
+                    $this->paymentRates($this->string($data, 'rates')),
+                    $this->string($data, 'reference'));
+                return [];
+            }
+            if (($data['form'] ?? '') === 'refund') {
+                Ledger::resolveRefund($actor, $this->id($data, 'order_id'),
+                    Money::cents($this->string($data, 'commission')),
+                    $this->string($data, 'reference'));
+                return [];
+            }
             Payouts::review($actor, $this->id($data, 'id'), $this->string($data, 'state'), $this->string($data, 'reference'));
             return [];
         });
@@ -161,5 +173,25 @@ class CenterController extends PluginAdminBaseController
             throw new \DomainException('请填写有效的编号。');
         }
         return (int) $value;
+    }
+
+    private function paymentRates(string $input): array
+    {
+        $rates = [];
+        foreach (preg_split('/[,，\n]+/', $input) as $entry) {
+            $entry = trim($entry);
+            if (!preg_match('/^([1-9][0-9]*):([0-9]{1,3}(?:\.[0-9]{1,2})?)$/D', $entry, $match)) {
+                throw new \DomainException('原商品比例请按「商品编号:百分比」逐项填写。');
+            }
+            $product = (int) $match[1];
+            if (isset($rates[$product])) {
+                throw new \DomainException('原商品比例有重复商品。');
+            }
+            $rates[$product] = Money::cents($match[2]);
+            if ($rates[$product] > 10000) {
+                throw new \DomainException('提成比例不可超过 100%。');
+            }
+        }
+        return $rates;
     }
 }

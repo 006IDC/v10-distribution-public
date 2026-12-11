@@ -90,9 +90,6 @@ final class Payouts
     private static function requireFunds(int $staffId, int $amount): void
     {
         $ledger = Ledger::statement($staffId);
-        if ($ledger['holds'] > 0) {
-            throw new \DomainException('此员工有待核对的订单或退款，暂缓新的提现和审批。');
-        }
         if ($ledger['earned'] - self::reserved($staffId) < $amount) {
             throw new \DomainException('可提现佣金不足，请重新核对收益与退款。');
         }

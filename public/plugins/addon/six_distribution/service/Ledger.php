@@ -6,7 +6,7 @@ use think\facade\Db;
 
 final class Ledger
 {
-    private const ORDERS_PER_EMPLOYEE = 2500;
+    private const STATEMENT_BATCH = 100;
     private const REFUND_FIELDS = 'id,order_id,client_id,host_id,refund_type,status,amount,refund_credit,refund_gateway,create_time';
 
     public static function capture(int $orderId): void
@@ -55,18 +55,89 @@ final class Ledger
         });
     }
 
+    /** Finance attests missing payment-time owner and rates from an original record. */
+    public static function restore(int $actor, int $orderId, int $staffId, array $rates, string $reference): void
+    {
+        if ($actor < 1 || $orderId < 1 || $staffId < 1 || strlen($reference) < 10 || strlen($reference) > 200
+            || !$rates) {
+            throw new \DomainException('请提供原付款时归属、比例和可追溯的核对依据。');
+        }
+        $frozenRates = [];
+        foreach ($rates as $product => $basisPoints) {
+            if (!is_numeric($product) || (int) $product < 1 || !is_int($basisPoints)
+                || $basisPoints < 0 || $basisPoints > 10000) {
+                throw new \DomainException('原商品比例格式无效。');
+            }
+            $frozenRates[(int) $product] = $basisPoints;
+        }
+        if (!array_filter($frozenRates)) {
+            throw new \DomainException('没有可补记的计佣商品。');
+        }
+        Db::transaction(static function () use ($actor, $orderId, $staffId, $frozenRates, $reference) {
+            if (!Db::name('admin')->where('id', $actor)->where('status', 1)->value('id')
+                || !Storage::table('staff')->where('id', $staffId)->value('id')) {
+                throw new \DomainException('处理人或原销售员工不存在。');
+            }
+            $order = Db::name('order')->where('id', $orderId)->lock(true)->find();
+            if (!$order || !in_array($order['status'], ['Paid', 'Refunded'], true)
+                || (int) $order['pay_time'] <= 0 || in_array($order['type'], ['recharge', 'on_demand'], true)) {
+                throw new \DomainException('原生订单没有可核的付款事实。');
+            }
+            $existing = Storage::table('order_snapshot')->where('order_id', $orderId)->find();
+            if ($existing) {
+                $recovery = Storage::table('recovery')->where('order_id', $orderId)->find();
+                if ($recovery && (int) $existing['staff_id'] === $staffId
+                    && $recovery['rates_json'] === json_encode($frozenRates, JSON_THROW_ON_ERROR)
+                    && $recovery['reference'] === $reference) {
+                    return;
+                }
+                throw new \DomainException('该订单已经有不同的冻结提成记录，不可覆盖。');
+            }
+            $clientId = (int) $order['client_id'];
+            $amount = Money::cents($order['amount']);
+            $lines = Db::name('order_item')->where('order_id', $orderId)->order('id')
+                ->field('id,client_id,host_id,product_id,type,amount')->select()->toArray();
+            $products = [];
+            foreach ($lines as $line) {
+                if (in_array($line['type'], OrderFacts::PRODUCT_TYPES, true) && (int) $line['product_id'] > 0) {
+                    $products[(int) $line['product_id']] = true;
+                }
+            }
+            if (array_diff(array_keys($products), array_keys($frozenRates))
+                || array_diff(array_keys($frozenRates), array_keys($products))) {
+                throw new \DomainException('请核对订单中每个商品在付款时的提成比例，包括 0%。');
+            }
+            $items = $amount > 0 ? OrderFacts::snapshot($lines, $frozenRates, $amount, $clientId) : null;
+            if ($items === null) {
+                throw new \DomainException('原订单金额与订单项无法核实，继续保留待核。');
+            }
+            Storage::table('order_snapshot')->insert([
+                'order_id' => $orderId, 'staff_id' => $staffId, 'client_id' => $clientId,
+                'paid_at' => (int) $order['pay_time'], 'amount_cents' => $amount,
+                'items_json' => json_encode($items, JSON_THROW_ON_ERROR), 'issue' => '',
+            ]);
+            Storage::table('recovery')->insert([
+                'order_id' => $orderId, 'staff_id' => $staffId,
+                'rates_json' => json_encode($frozenRates, JSON_THROW_ON_ERROR),
+                'reference' => $reference, 'actor_id' => $actor, 'recovered_at' => time(),
+            ]);
+        });
+    }
+
     public static function statement(int $staffId): array
     {
         $earned = 0;
         $holdCount = 0;
         $recent = [];
-        $snapshots = Storage::table('order_snapshot')->where('staff_id', $staffId)->order('order_id', 'desc')
-            ->limit(self::ORDERS_PER_EMPLOYEE + 1)->select()->toArray();
-        if (count($snapshots) > self::ORDERS_PER_EMPLOYEE) {
-            throw new \DomainException('该员工的订单笔数已超出基础版的核对上限，提现已暂停。');
-        }
-
-        foreach (array_chunk($snapshots, 100) as $batch) {
+        $before = PHP_INT_MAX;
+        do {
+            $batch = Storage::table('order_snapshot')->where('staff_id', $staffId)
+                ->where('order_id', '<', $before)->order('order_id', 'desc')
+                ->limit(self::STATEMENT_BATCH)->select()->toArray();
+            if (!$batch) {
+                break;
+            }
+            $before = (int) end($batch)['order_id'];
             $orders = Db::name('order')->whereIn('id', array_column($batch, 'order_id'))
                 ->field('id,status,client_id,amount,refund_amount')->select()->toArray();
             $orders = array_column($orders, null, 'id');
@@ -90,27 +161,43 @@ final class Ledger
                 $earliest = min(array_column($batch, 'paid_at'));
                 foreach (Db::name('refund_record')->whereIn('host_id', array_unique($hosts))->where('refund_type', 'addon')
                     ->where('create_time', '>=', $earliest)->whereNotIn('status', ['Reject', 'Cancelled'])
-                    ->field(self::REFUND_FIELDS)->select() as $refund) {
+                    ->order('id')->field(self::REFUND_FIELDS)->select() as $refund) {
                     $hostRefunds[$refund['host_id']][] = $refund;
                 }
             }
+            $resolutions = Storage::table('refund_resolution')->whereIn('order_id', array_column($batch, 'order_id'))
+                ->select()->toArray();
+            $resolutions = array_column($resolutions, null, 'order_id');
 
             foreach ($batch as $row) {
                 $id = (int) $row['order_id'];
                 $issue = $row['issue'];
+                $related = [];
                 if ($issue === '') {
                     foreach ($row['items'] as $item) {
                         foreach ($hostRefunds[$item['host']] ?? [] as $refund) {
                             if ((int) $refund['create_time'] >= (int) $row['paid_at']) {
-                                $issue = 'host_refund';
-                                break 2;
+                                $related[(int) $refund['id']] = $refund;
                             }
                         }
                     }
                 }
+                ksort($related);
+                $current = $issue === '' ? OrderFacts::current($row['items'], $orderRefunds[$id] ?? [],
+                    $orders[$id] ?? [], (int) $row['client_id'], (int) $row['amount_cents']) : null;
+                if ($related) {
+                    $resolution = $resolutions[$id] ?? null;
+                    $hash = self::refundFingerprint($row, $orders[$id] ?? [], $orderRefunds[$id] ?? [], $related);
+                    $resolved = $resolution && $resolution['refund_hash'] === $hash && $current['issue'] === ''
+                        && self::completedHostRefunds($related)
+                        && (int) $resolution['commission_cents'] <= $current['cents'];
+                    $value = $resolved ? ['cents' => (int) $resolution['commission_cents'], 'issue' => '']
+                        : ['cents' => 0, 'issue' => 'host_refund'];
+                } else {
                 $value = $issue === ''
-                    ? OrderFacts::current($row['items'], $orderRefunds[$id] ?? [], $orders[$id] ?? [], (int) $row['client_id'], (int) $row['amount_cents'])
+                    ? $current
                     : ['cents' => 0, 'issue' => $issue];
+                }
                 $earned += $value['cents'];
                 $holdCount += $value['issue'] === '' ? 0 : 1;
                 if (count($recent) < 30) {
@@ -120,8 +207,79 @@ final class Ledger
                     ];
                 }
             }
-        }
+        } while (count($batch) === self::STATEMENT_BATCH);
 
         return ['earned' => $earned, 'holds' => $holdCount, 'orders' => $recent];
+    }
+
+    public static function resolveRefund(int $actor, int $orderId, int $commission, string $reference): void
+    {
+        if ($actor < 1 || $orderId < 1 || $commission < 0 || strlen($reference) < 10 || strlen($reference) > 200) {
+            throw new \DomainException('请提供订单、核定提成和退款核对依据。');
+        }
+        Db::transaction(static function () use ($actor, $orderId, $commission, $reference) {
+            if (!Db::name('admin')->where('id', $actor)->where('status', 1)->value('id')) {
+                throw new \DomainException('处理人已停用。');
+            }
+            $row = Storage::table('order_snapshot')->where('order_id', $orderId)->lock(true)->find();
+            $order = Db::name('order')->where('id', $orderId)->find();
+            if (!$row || !$order || $row['issue'] !== '') {
+                throw new \DomainException('该订单没有可核定的原始提成快照。');
+            }
+            $row['items'] = json_decode($row['items_json'], true, 512, JSON_THROW_ON_ERROR);
+            $refunds = Db::name('refund_record')->where('order_id', $orderId)->order('id')
+                ->field(self::REFUND_FIELDS)->select()->toArray();
+            $related = [];
+            foreach ($row['items'] as $item) {
+                foreach (Db::name('refund_record')->where('host_id', $item['host'])->where('refund_type', 'addon')
+                    ->where('create_time', '>=', (int) $row['paid_at'])->whereNotIn('status', ['Reject', 'Cancelled'])
+                    ->order('id')->field(self::REFUND_FIELDS)->select() as $refund) {
+                    $related[(int) $refund['id']] = $refund;
+                }
+            }
+            ksort($related);
+            $current = OrderFacts::current($row['items'], $refunds, $order,
+                (int) $row['client_id'], (int) $row['amount_cents']);
+            if (!$related || !self::completedHostRefunds($related) || $current['issue'] !== ''
+                || $commission > $current['cents']) {
+                throw new \DomainException('退款仍在途、原生账目不一致，或核定提成超出已确认金额。');
+            }
+            $record = ['refund_hash' => self::refundFingerprint($row, $order, $refunds, $related),
+                'commission_cents' => $commission, 'reference' => $reference,
+                'actor_id' => $actor, 'resolved_at' => time()];
+            $existing = Storage::table('refund_resolution')->where('order_id', $orderId)->find();
+            if ($existing) {
+                if ($existing['refund_hash'] === $record['refund_hash']
+                    && (int) $existing['commission_cents'] === $commission
+                    && $existing['reference'] === $reference) {
+                    return;
+                }
+                Storage::table('refund_resolution')->where('order_id', $orderId)->update($record);
+            } else {
+                Storage::table('refund_resolution')->insert(['order_id' => $orderId] + $record);
+            }
+        });
+    }
+
+    private static function completedHostRefunds(array $refunds): bool
+    {
+        foreach ($refunds as $refund) {
+            if ($refund['status'] !== 'Refunded') {
+                return false;
+            }
+            $amount = Money::cents($refund['refund_credit']) + Money::cents($refund['refund_gateway']);
+            $recorded = Money::cents($refund['amount']);
+            if ($recorded <= 0 || $amount !== $recorded) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static function refundFingerprint(array $row, array $order, array $refunds, array $hostRefunds): string
+    {
+        return hash('sha256', json_encode([$row['items_json'], $row['paid_at'],
+            $order['status'] ?? '', $order['amount'] ?? '', $order['refund_amount'] ?? '',
+            $refunds, array_values($hostRefunds)], JSON_THROW_ON_ERROR));
     }
 }
