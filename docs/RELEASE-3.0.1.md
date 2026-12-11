@@ -10,4 +10,6 @@
 
 使用条件：须配置员工、客户归属和商品比例，并按原生权限分配管理/财务。历史证据不足保持待核，不能按现关系重算。登记合成打款凭证不等于真实出款。
 
-下载 `six_distribution-3.0.1.zip` 并核本目录校验文件。源码提交 `37bc00fea25b5abda48802bad4ded1b5f1bcaccb`；安装包SHA256 `fc1c924d5513269df91d1ecc5bd39f6455ed1a81633ced1ab4a46076cdc33b4b`。不要把GitHub自动源码压缩包当作插件安装包。
+下载 `six_distribution-3.0.1.zip` 并核本目录校验文件。本地已验候选来源提交（未作为公开 tag 提交）`37bc00fea25b5abda48802bad4ded1b5f1bcaccb`；安装包SHA256 `fc1c924d5513269df91d1ecc5bd39f6455ed1a81633ced1ab4a46076cdc33b4b`。不要把GitHub自动源码压缩包当作插件安装包。
+
+公开源码以本版本 tag 实际指向的提交为准，见对应 GitHub Release 正文中的公开源码链接。
