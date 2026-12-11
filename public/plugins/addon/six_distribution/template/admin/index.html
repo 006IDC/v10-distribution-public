@@ -15,7 +15,7 @@
     </label>
     <p>我的客户编号 <span>{{ data.personal.customers.join('、') || '暂无' }}</span></p>
     <p>当前佣金 {{ money(data.personal.statement.earned) }}，扣除已申请与已打款后的余额 {{ money(data.personal.statement.available) }}</p>
-    <p v-if="data.personal.statement.holds" role="status">有 {{ data.personal.statement.holds }} 笔订单待核对，暂缓新的提现申请。</p>
+    <p v-if="data.personal.statement.holds" role="status">有 {{ data.personal.statement.holds }} 笔订单待核对；待核金额未计入可提现余额。</p>
     <div class="sales-table">
       <table>
         <caption>最近 30 笔提成订单</caption>
@@ -32,7 +32,7 @@
     <form class="sales-form" @submit.prevent="sendWithdrawal">
       <label>提现金额<input v-model.trim="withdrawal.amount" inputmode="decimal" maxlength="15" required></label>
       <label>线下收款档案编号<input v-model.trim="withdrawal.account" pattern="[A-Za-z0-9_\-]{1,64}" maxlength="64" autocomplete="off" required></label>
-      <button type="submit" :disabled="busy || data.personal.statement.holds > 0 || data.personal.statement.available <= 0">申请提现</button>
+      <button type="submit" :disabled="busy || data.personal.statement.available <= 0">申请提现</button>
     </form>
     <div class="sales-table">
       <table>
@@ -86,6 +86,23 @@
 
   <section v-if="data && data.review">
     <h2>提现审核</h2>
+    <h3>付款事件漏记补证</h3>
+    <p>仅处理插件启用期间 PHP 日志记录的失败订单。须从付款时的原始记录核实销售归属和每个商品的当时比例；当前销售设置不能作为历史凭据。无原始凭据时不要提交，保持待核。</p>
+    <form class="sales-form" @submit.prevent="mutate('review', recovery, '漏记订单已按原始凭据补记。')">
+      <label>原生订单编号<input v-model.trim="recovery.order_id" inputmode="numeric" pattern="[1-9][0-9]*" required></label>
+      <label>付款时销售编号<input v-model.trim="recovery.staff_id" inputmode="numeric" pattern="[1-9][0-9]*" required></label>
+      <label>付款时商品比例（例：300:25.00,301:10.00）<input v-model.trim="recovery.rates" maxlength="500" required></label>
+      <label>原始日志及归属/比例凭据<input v-model.trim="recovery.reference" minlength="10" maxlength="200" required></label>
+      <button type="submit" :disabled="busy">核对并补记</button>
+    </form>
+    <h3>产品周期退款核对</h3>
+    <p>先在 V10 核对原生退款、原订单和服务期，再填写该订单退款后的提成及核对依据。退款仍在途或账目不一致时系统会继续待核；原生退款变化后原核定自动失效。</p>
+    <form class="sales-form" @submit.prevent="mutate('review', refundReview, '产品退款已核对。')">
+      <label>原提成订单编号<input v-model.trim="refundReview.order_id" inputmode="numeric" pattern="[1-9][0-9]*" required></label>
+      <label>退款后提成金额<input v-model.trim="refundReview.commission" inputmode="decimal" pattern="[0-9]+(\.[0-9]{1,2})?" required></label>
+      <label>原生退款核对依据<input v-model.trim="refundReview.reference" minlength="10" maxlength="200" required></label>
+      <button type="submit" :disabled="busy">记录核定</button>
+    </form>
     <p>请在外部实际打款后，再登记凭证。登记只更新这笔申请的状态。</p>
     <div class="sales-table">
       <table>

@@ -1,0 +1,8 @@
+{
+  "version": "v3.0.1",
+  "installer": "six_distribution-3.0.1.zip",
+  "sha256": "fc1c924d5513269df91d1ecc5bd39f6455ed1a81633ced1ab4a46076cdc33b4b",
+  "prerelease": true,
+  "runtime_members": 17,
+  "install_directory": "public/plugins/addon/six_distribution"
+}

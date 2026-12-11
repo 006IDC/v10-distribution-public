@@ -68,8 +68,8 @@ final class OrderFacts
                 return ['cents' => 0, 'issue' => 'refund_scope'];
             }
             $amount = Money::cents($refund['refund_credit']) + Money::cents($refund['refund_gateway']);
-            if ($amount === 0) {
-                $amount = Money::cents($refund['amount']);
+            if ($amount !== Money::cents($refund['amount'])) {
+                return ['cents' => 0, 'issue' => 'refund_total'];
             }
             $slices = Money::split($amount, self::weights($items, (int) $refund['host_id'], 0));
             if ($slices === null) {

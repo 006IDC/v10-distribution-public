@@ -41,7 +41,8 @@ $db->setConfig([
     'connections' => ['fixture' => $socket === ''
         ? ['type' => 'sqlite', 'database' => ':memory:']
         : ['type' => 'mysql', 'socket' => $socket, 'database' => 'v10_public_sales_test',
-            'username' => 'root', 'password' => '', 'charset' => 'utf8mb4']],
+            'username' => getenv('V10_TEST_MYSQL_USER') ?: 'root',
+            'password' => getenv('V10_TEST_MYSQL_PASSWORD') ?: '', 'charset' => 'utf8mb4']],
 ]);
 $app->instance(\think\Db::class, $db);
 $app->config->set([], 'cookie');
@@ -71,6 +72,10 @@ $ddl = [
     'addon_six_distribution_basic_rate (product_id integer primary key, basis_points integer)',
     'addon_six_distribution_basic_order_snapshot (order_id integer primary key, staff_id integer, client_id integer,
         paid_at integer, amount_cents integer, items_json text, issue text)',
+    'addon_six_distribution_basic_refund_resolution (order_id integer primary key, refund_hash text,
+        commission_cents integer, reference text, actor_id integer, resolved_at integer)',
+    'addon_six_distribution_basic_recovery (order_id integer primary key, staff_id integer, rates_json text,
+        reference text, actor_id integer, recovered_at integer)',
     "addon_six_distribution_basic_withdrawal (id integer primary key, staff_id integer, request_key text, amount_cents integer,
         account text, state text, requested_at integer, updated_at integer, reference text default '',
         reviewer_id integer, paid_by integer, unique (staff_id,request_key))",
@@ -79,7 +84,7 @@ if ($socket !== '') {
     if (Db::query('SHOW TABLES')) {
         throw new RuntimeException('MySQL tests require the empty v10_public_sales_test database.');
     }
-    foreach (array_slice($ddl, 0, -5) as $table) {
+    foreach (array_slice($ddl, 0, -7) as $table) {
         $table = str_replace('integer primary key', 'bigint primary key', $table);
         Db::execute('CREATE TEMPORARY TABLE ' . $table . ' ENGINE=InnoDB');
     }
@@ -110,7 +115,7 @@ function denied(callable $action, string $message): void
     throw new RuntimeException('Accepted unexpectedly: ' . $message);
 }
 
-Db::name('plugin')->insert(['id' => 1, 'name' => 'SixDistribution', 'module' => 'addon', 'status' => 1, 'version' => '3.0.0']);
+Db::name('plugin')->insert(['id' => 1, 'name' => 'SixDistribution', 'module' => 'addon', 'status' => 1, 'version' => SixDistribution::VERSION]);
 expect(true, Storage::enabled(), 'basic edition enabled');
 Db::name('plugin')->insert(['id' => 2, 'name' => 'IdcsmartSale', 'module' => 'addon', 'status' => 1, 'version' => '9.9.9']);
 expect(false, Storage::enabled(), 'official sales provider suppresses basic edition');
@@ -179,6 +184,20 @@ Payouts::review(900, $id, 'paid', 'synthetic-reference');
 expect('paid', (string) Storage::table('withdrawal')->where('id', $id)->value('state'), 'payment reference records final state');
 expect(1500, Payouts::reserved(101), 'paid amount remains reserved');
 
+Db::name('refund_record')->insert(['id' => 701, 'client_id' => 200, 'order_id' => 0, 'host_id' => 600,
+    'refund_type' => 'addon', 'status' => 'Refunded', 'amount' => '10.00',
+    'refund_credit' => '10.00', 'refund_gateway' => '0.00', 'create_time' => time() + 3]);
+expect(1, Ledger::statement(101)['holds'], 'cross-period product refund stays held before finance review');
+Ledger::resolveRefund(900, 400, 1200, 'synthetic native refund reconciliation #701');
+expect(1200, Ledger::statement(101)['earned'], 'reviewed refund freezes conservative commission');
+expect(0, Ledger::statement(101)['holds'], 'resolved refund no longer blocks unrelated orders');
+Db::name('refund_record')->where('id', 701)->update(['refund_credit' => '20.00', 'amount' => '20.00']);
+expect(1, Ledger::statement(101)['holds'], 'changed native refund invalidates old resolution');
+Db::name('refund_record')->where('id', 701)->update(['refund_credit' => '0.00', 'refund_gateway' => '0.00']);
+denied(static function () { Ledger::resolveRefund(900, 400, 1000, 'synthetic unresolved refund channels #701'); },
+    'completed refund with unknown credit and gateway amounts cannot be resolved');
+expect(1, Ledger::statement(101)['holds'], 'unknown refund destination keeps commission held');
+
 $controllerName = CenterController::class;
 $rules = [
     ['id' => 1, 'name' => $controllerName . '::overview'],
@@ -218,10 +237,73 @@ expect(101, $view['data']['review']['balance']['employee'], 'finance sees select
 request()->withMiddleware(['admin_id' => 0]);
 expect(403, $controller->overview()->getData()['status'], 'anonymous caller denied');
 
+Db::name('order')->insert(['id' => 401, 'client_id' => 200, 'status' => 'Paid', 'amount' => '100.00',
+    'refund_amount' => '0.00', 'type' => 'new', 'pay_time' => time() + 1]);
+Db::name('order_item')->insert(['id' => 501, 'order_id' => 401, 'client_id' => 200, 'product_id' => 300,
+    'host_id' => 601, 'type' => 'host', 'amount' => '100.00']);
+denied(static function () { Ledger::restore(900, 401, 101, [300 => 2500], ''); },
+    'missing payment-time evidence cannot be restored');
+Ledger::restore(900, 401, 101, [300 => 2500], 'synthetic payment-time assignment and rate audit');
+Ledger::restore(900, 401, 101, [300 => 2500], 'synthetic payment-time assignment and rate audit');
+expect(10000, (int) Storage::table('order_snapshot')->where('order_id', 401)->value('amount_cents'),
+    'restored order keeps its native paid amount in cents');
+expect(101, (int) Storage::table('order_snapshot')->where('order_id', 401)->value('staff_id'),
+    'recovery uses attested payment-time owner rather than current owner');
+expect(2, (int) Storage::table('order_snapshot')->count(), 'repeat restoration is idempotent');
+
+// A long-lived employee must still see and reconcile every frozen order.
+$extraOrders = [];
+$extraSnapshots = [];
+for ($offset = 1; $offset <= 2500; $offset++) {
+    $orderId = 1000 + $offset;
+    $extraOrders[] = ['id' => $orderId, 'client_id' => 200, 'status' => 'Paid', 'amount' => '0.00',
+        'refund_amount' => '0.00', 'type' => 'new', 'pay_time' => time() + 100];
+    $extraSnapshots[] = ['order_id' => $orderId, 'staff_id' => 101, 'client_id' => 200,
+        'paid_at' => time() + 100, 'amount_cents' => 0, 'items_json' => '[]', 'issue' => 'order_lines'];
+    if (count($extraOrders) === 100) {
+        Db::name('order')->insertAll($extraOrders);
+        Storage::table('order_snapshot')->insertAll($extraSnapshots);
+        $extraOrders = $extraSnapshots = [];
+    }
+}
+$longLedger = Ledger::statement(101);
+expect(2501, $longLedger['holds'], 'every historical held order is reconciled after 2500 snapshots');
+expect(30, count($longLedger['orders']), 'recent list remains bounded after 2500 snapshots');
+
+// One disputed order must not consume the separate, verified commission of the same employee.
+Staff::assign(202, 102);
+foreach ([402 => 602, 403 => 603] as $orderId => $hostId) {
+    Db::name('order')->insert(['id' => $orderId, 'client_id' => 202, 'status' => 'Paid', 'amount' => '100.00',
+        'refund_amount' => '0.00', 'type' => 'new', 'pay_time' => time() + 1]);
+    Db::name('order_item')->insert(['id' => $orderId + 100, 'order_id' => $orderId, 'client_id' => 202,
+        'product_id' => 300, 'host_id' => $hostId, 'type' => 'host', 'amount' => '100.00']);
+    Ledger::capture($orderId);
+}
+Db::name('refund_record')->insert(['id' => 702, 'client_id' => 202, 'order_id' => 402, 'host_id' => 602,
+    'refund_type' => 'order', 'status' => 'Refunding', 'amount' => '40.00',
+    'refund_credit' => '40.00', 'refund_gateway' => '0.00', 'create_time' => time() + 2]);
+$separate = Ledger::statement(102);
+expect(1, $separate['holds'], 'unresolved order is still visible as a hold');
+expect(5000, $separate['earned'], 'only the unrelated confirmed order contributes to earnings');
+denied(static function () { Payouts::request(102, 5001, 'synthetic-account', str_repeat('d', 32)); },
+    'request cannot exceed confirmed net earnings');
+$separateId = Payouts::request(102, 4000, 'synthetic-account', str_repeat('e', 32));
+expect($separateId, Payouts::request(102, 4000, 'synthetic-account', str_repeat('e', 32)),
+    'confirmed earnings request remains idempotent alongside a hold');
+Payouts::review(900, $separateId, 'approved', '');
+expect(4000, Payouts::reserved(102), 'approved request reserves only confirmed funds');
+Payouts::review(900, $separateId, 'paid', 'synthetic-payment-402');
+expect(4000, Payouts::reserved(102), 'paid request remains deducted from confirmed funds');
+denied(static function () { Payouts::request(102, 1001, 'synthetic-account', str_repeat('f', 32)); },
+    'paid reservation prevents spending one cent beyond the remaining confirmed amount');
+$remainingId = Payouts::request(102, 1000, 'synthetic-account', str_repeat('f', 32));
+Payouts::review(900, $remainingId, 'approved', '');
+expect(5000, Payouts::reserved(102), 'pending and paid reservations conserve the full confirmed amount');
+
 if ($socket !== '') {
     $edition->uninstall();
-    expect(1, (int) Storage::table('order_snapshot')->count(), 'uninstall retains plugin records');
-    foreach (['withdrawal', 'order_snapshot', 'rate', 'owner', 'staff'] as $name) {
+    expect(2504, (int) Storage::table('order_snapshot')->count(), 'uninstall retains plugin records');
+    foreach (['withdrawal', 'recovery', 'refund_resolution', 'order_snapshot', 'rate', 'owner', 'staff'] as $name) {
         Db::execute('DROP TABLE `' . Storage::table($name)->getTable() . '`');
     }
 }

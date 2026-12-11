@@ -53,6 +53,9 @@ namespace {
     $order['refund_amount'] = '4.00';
     same(['cents' => 226, 'issue' => ''], OrderFacts::current($items, [$refund], $order, 101, 2501), 'partial refund reduces commission');
     same(['cents' => 226, 'issue' => ''], OrderFacts::current($items, [$refund], $order, 101, 2501), 'repeat calculation from the same frozen snapshot');
+    $unknownDestination = array_replace($refund, ['refund_credit' => '0.00', 'refund_gateway' => '0.00']);
+    same('refund_total', OrderFacts::current($items, [$unknownDestination], $order, 101, 2501)['issue'],
+        'completed order refund without reconciled credit or gateway amount remains held');
 
     $second = array_replace($refund, ['host_id' => 0, 'refund_credit' => '21.01', 'refund_gateway' => '0', 'amount' => '21.01']);
     $order['refund_amount'] = '25.01';
