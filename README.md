@@ -1,6 +1,10 @@
 # V10 销售中心基础版
 
-**发行版本：** [v3.0.1](https://github.com/006IDC/v10-distribution-public/releases/tag/v3.0.1)（预发行）。[安装与升级](docs/INSTALLATION.md) · [兼容范围](docs/COMPATIBILITY.md) · [发行验证](docs/RELEASE-3.0.1.md)。
+**[下载安装包 six_distribution-3.0.2.zip](https://github.com/006IDC/v10-distribution-public/releases/download/v3.0.2/six_distribution-3.0.2.zip)** · [v3.0.2 预发行](https://github.com/006IDC/v10-distribution-public/releases/tag/v3.0.2) · [安装说明](docs/INSTALLATION.md) · [兼容范围](docs/COMPATIBILITY.md) · [版本说明](docs/RELEASE-3.0.2.md)
+
+将安装 ZIP 的内容解压到 V10 根目录下的 `public/plugins/`，保留包内的 `addon/` 目录。进入后台「应用列表」安装并确认已启用。请跳过 GitHub 自动生成的 Source code。
+
+入口文件应为 `public/plugins/addon/six_distribution/SixDistribution.php`。先停用官方 IdcsmartSale。支持从 3.0.1 原位升级。
 
 支持指定10.7.5原包；官方默认 PC 主题同时提供响应式手机 H5。具体已验业务见兼容范围，10.4.6、独立 mobile 与第三方主题未验。同公开旧版走原生本地升级，不用卸载重装代替。
 
@@ -47,6 +51,8 @@ node --check public/plugins/addon/six_distribution/template/admin/assets/sales.j
 
 ## 发行构建
 
-使用本仓已提交源码运行 `python3 tools/build.py --output dist`，生成只含本插件目录的安装 ZIP、逐文件清单和 SHA256SUMS。构建不读取工作树未提交修改，不包含宿主、测试数据或 Git 历史。安装前核验摘要，再将插件目录放入宿主 `public/plugins/addon/`。
+使用本仓已提交源码运行 `python3 tools/build.py --output dist`，生成含分类目录和本插件的安装 ZIP、逐文件清单和 SHA256SUMS。构建不读取工作树未提交修改，不包含宿主、测试数据或 Git 历史。安装前核验摘要，将安装 ZIP 解压到宿主 `public/plugins/`。
 
 原公开版 3.0.0 的验证范围见 [VALIDATION.md](VALIDATION.md)。候选 3.0.1 的改动与验证见 [整改回执](docs/remediation-20261210.md)。
+
+推送与插件版本一致的 `vX.Y.Z` 标签后，GitHub Actions 自动检查、打包并发布预发行版本。
