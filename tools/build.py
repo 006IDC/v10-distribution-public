@@ -32,12 +32,12 @@ def main():
             if relative.startswith('/') or '..' in Path(relative).parts:
                 raise SystemExit('Invalid payload path')
             data = git(root, 'cat-file', 'blob', blob)
-            entries.append(('six_distribution/'+relative, data))
+            entries.append(('addon/six_distribution/'+relative, data))
     if not entries:
         raise SystemExit('Missing committed plugin payload')
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
-    archive = output/'six_distribution-3.0.1.zip'
+    archive = output/'six_distribution-3.0.2.zip'
     with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as package:
         for name, data in sorted(entries):
             info = zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0))

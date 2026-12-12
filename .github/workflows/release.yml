@@ -1,0 +1,39 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+concurrency: release-${{ github.ref }}
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.3'
+          extensions: bcmath, mbstring, dom
+          coverage: none
+      - name: Test and build the tagged installer
+        run: |
+          find . -name '*.php' -print0 | xargs -0 -n1 php -l
+          php tests/run.php
+          python3 tools/build.py
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+      - name: Check version and install path
+        run: |
+          tag="$GITHUB_REF_NAME"
+          test "$tag" = "$(jq -r .version docs/RELEASE-ASSETS.json)"
+          installer="dist/$(jq -r .installer docs/RELEASE-ASSETS.json)"
+          unzip -tq "$installer"
+          unzip -Z1 "$installer" | grep -Fx 'addon/six_distribution/SixDistribution.php'
+          unzip -p "$installer" 'addon/six_distribution/SixDistribution.php' | grep -F "'${tag#v}'"
+          if unzip -Z1 "$installer" | grep -v '^addon/six_distribution/'; then exit 1; fi
+      - name: Publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/SHA256SUMS.txt dist/manifest.json docs/INSTALLATION.md docs/COMPATIBILITY.md --verify-tag --prerelease --title "$GITHUB_REF_NAME" --notes-file "docs/RELEASE-${GITHUB_REF_NAME#v}.md"

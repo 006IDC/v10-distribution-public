@@ -9,7 +9,7 @@ use app\common\lib\Plugin;
 
 class SixDistribution extends Plugin
 {
-    public const VERSION = '3.0.1';
+    public const VERSION = '3.0.2';
     public $noNav = true;
     public $info = [
         'name' => 'SixDistribution',
@@ -27,7 +27,7 @@ class SixDistribution extends Plugin
 
     public function upgrade()
     {
-        if (!in_array(Storage::installedVersion(), ['3.0.0', self::VERSION], true)) {
+        if (!in_array(Storage::installedVersion(), ['3.0.0', '3.0.1', self::VERSION], true)) {
             throw new \RuntimeException('基础版仅支持独立安装，请先备份并使用干净的销售中心目录。');
         }
         Storage::install();
